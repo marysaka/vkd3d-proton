@@ -6935,10 +6935,11 @@ void test_nvx_cubin(void)
     ID3D12DescriptorHeap *gpu;
     ID3D12DescriptorHeap *cpu;
     D3D12_UAV_INFO uav_info;
-    UINT cuda_srv_handle[2];
-    UINT cuda_uav_handle[2];
+    UINT64 cuda_srv_handle[2];
+    UINT64 cuda_uav_handle[2];
     ID3D12Resource *tex[4];
     ID3D12DeviceExt *ext;
+    ID3D12DeviceExt2 *ext2;
     FLOAT clear_color[4];
     unsigned int i, x, y;
     D3D12_RECT rect;
@@ -6954,6 +6955,8 @@ void test_nvx_cubin(void)
         destroy_test_context(&context);
         return;
     }
+
+    ID3D12Device_QueryInterface(context.device, &IID_ID3D12DeviceExt2, (void **)&ext2);
 
     if (FAILED(ID3D12GraphicsCommandList_QueryInterface(
             context.list, &IID_ID3D12GraphicsCommandListExt, (void **)&list_ext)))
@@ -7045,16 +7048,47 @@ void test_nvx_cubin(void)
     transition_resource_state(context.list, tex[3],
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    for (i = 0; i < 2; i++)
+    if (ext2 && ID3D12DeviceExt2_SupportsCubin64bit(ext2))
     {
-        ID3D12DeviceExt_GetCudaSurfaceObject(ext,
-                get_cpu_descriptor_handle(&context, gpu, 1 + i),
-                &cuda_uav_handle[i]);
+        for (i = 0; i < 2; i++)
+        {
+            D3D12_GET_CUDA_INDEPENDENT_DESCRIPTOR_OBJECT_PARAMS uav_params = {
+                .pNext = NULL,
+                .type = D3D12_GET_CUDA_INDEPENDENT_DESCRIPTOR_OBJECT_SURFACE,
+                .desc = get_cpu_descriptor_handle(&context, gpu, 1 + i).ptr,
+                .handle = 0,
+            };
+            D3D12_GET_CUDA_MERGED_TEXTURE_SAMPLER_OBJECT_PARAMS srv_params = {
+                .pNext = NULL,
+                .texDesc = get_cpu_descriptor_handle(&context, gpu, 8 + i).ptr,
+                .smpDesc = get_cpu_descriptor_handle(&context, sampler, 5).ptr,
+            };
 
-        ID3D12DeviceExt_GetCudaTextureObject(ext,
-                get_cpu_descriptor_handle(&context, gpu, 8 + i),
-                get_cpu_descriptor_handle(&context, sampler, 5),
-                &cuda_srv_handle[i]);
+            ID3D12DeviceExt2_GetCudaIndependentDescriptorObject(ext2, &uav_params);
+            cuda_uav_handle[i] = uav_params.handle;
+
+            ID3D12DeviceExt2_GetCudaMergedTextureSamplerObject(ext2, &srv_params);
+            cuda_srv_handle[i] = srv_params.textureHandle;
+        }
+    }
+    else
+    {
+        for (i = 0; i < 2; i++)
+        {
+            UINT uav_handle;
+            UINT srv_handle;
+
+            ID3D12DeviceExt_GetCudaSurfaceObject(ext,
+                    get_cpu_descriptor_handle(&context, gpu, 1 + i),
+                    &uav_handle);
+            cuda_uav_handle[i] = uav_handle;
+
+            ID3D12DeviceExt_GetCudaTextureObject(ext,
+                    get_cpu_descriptor_handle(&context, gpu, 8 + i),
+                    get_cpu_descriptor_handle(&context, sampler, 5),
+                    &srv_handle);
+            cuda_srv_handle[i] = srv_handle;
+        }
     }
 
     ok(cuda_uav_handle[0] == uav_info.surfaceHandle, "Expected equivalent UAV handles.\n");
@@ -7099,6 +7133,7 @@ void test_nvx_cubin(void)
 
     ID3D12DeviceExt_DestroyCubinComputeShader(ext, handle);
     ID3D12GraphicsCommandListExt_Release(list_ext);
+    ID3D12DeviceExt2_Release(ext2);
     ID3D12DeviceExt_Release(ext);
     ID3D12DescriptorHeap_Release(sampler);
     ID3D12DescriptorHeap_Release(gpu);
